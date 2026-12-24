@@ -310,6 +310,35 @@ static void collect_vulkan_icds(void) {
     if (list[0]) setenv("VK_DRIVER_FILES", list, 1);
 }
 
+/* The bundled loader's default search path does not include the system
+ * library directories, so dlopen by bare name (Vulkan ICD drivers such as
+ * libvulkan_lvp.so, and their dependencies) would fail. Add the usual
+ * system directories to LD_LIBRARY_PATH. Bundled libraries still win:
+ * they are found through DT_RPATH, which is searched first. Child
+ * processes inherit only system directories, which is harmless. */
+static void add_system_library_path(void) {
+    const char *dirs[] = {"/run/opengl-driver/lib",
+                          "/usr/lib/x86_64-linux-gnu",
+                          "/lib/x86_64-linux-gnu",
+                          "/usr/lib/aarch64-linux-gnu",
+                          "/lib/aarch64-linux-gnu",
+                          "/usr/lib64", "/lib64", "/usr/local/lib",
+                          "/usr/lib", "/lib", NULL};
+    char list[4096] = "";
+    const char *existing = getenv("LD_LIBRARY_PATH");
+    if (existing && existing[0]) {
+        strncat(list, existing, sizeof(list) - 1);
+    }
+    for (int i = 0; dirs[i]; i++) {
+        struct stat st;
+        if (stat(dirs[i], &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (strstr(list, dirs[i])) continue;
+        if (list[0]) strncat(list, ":", sizeof(list) - strlen(list) - 1);
+        strncat(list, dirs[i], sizeof(list) - strlen(list) - 1);
+    }
+    if (list[0]) setenv("LD_LIBRARY_PATH", list, 1);
+}
+
 int main(int argc, char **argv) {
     int fd = open("/proc/self/exe", O_RDONLY);
     if (fd < 0) die("opening self");
@@ -379,6 +408,7 @@ int main(int argc, char **argv) {
     if (access("/usr/lib/locale/locale-archive", F_OK) == 0)
         set_env_if_unset("LOCALE_ARCHIVE", "/usr/lib/locale/locale-archive");
     collect_vulkan_icds();
+    add_system_library_path();
 
     char **args = malloc(sizeof(char *) * (size_t)(argc + 2));
     if (!args) die("allocating arguments");
