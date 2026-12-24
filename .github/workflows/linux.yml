@@ -27,12 +27,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Daemon install with the build sandbox on: Blood pins its clang/lld
+      # pair by probing PATH, so host tools must not leak into the build.
       - name: Install Nix
-        run: |
-          set -eu
-          curl -fsSL https://nixos.org/nix/install -o "$RUNNER_TEMP/nix-install"
-          sh "$RUNNER_TEMP/nix-install" --no-daemon
-          echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+        uses: DeterminateSystems/nix-installer-action@v23
 
       - name: Build Leech with Nix (includes blood test)
         env:
