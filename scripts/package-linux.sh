@@ -59,8 +59,10 @@ echo "interpreter: $interpreter"
 # Point ldd at the interpreter's own glibc first: the binary's rpath covers
 # the desktop libraries but not glibc, so without this ldd would resolve
 # libc/libm from the build machine's cache and bundle the wrong version.
+# Ask the Nix loader itself, not the system ldd script (which would load
+# the Nix glibc into the system loader and crash).
 LD_LIBRARY_PATH="$(dirname "$interpreter")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    ldd "$stage/bin/leech.bin" > "$stage/.ldd"
+    "$interpreter" --list "$stage/bin/leech.bin" > "$stage/.ldd"
 cat "$stage/.ldd"
 awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' "$stage/.ldd" \
     > "$stage/.libs"
