@@ -56,14 +56,29 @@ loader=$(basename "$interpreter")
 echo "interpreter: $interpreter"
 
 # Bundle every library ldd resolves, including the dynamic loader itself.
-ldd "$stage/bin/leech.bin" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' |
+# Point ldd at the interpreter's own glibc first: the binary's rpath covers
+# the desktop libraries but not glibc, so without this ldd would resolve
+# libc/libm from the build machine's cache and bundle the wrong version.
+LD_LIBRARY_PATH="$(dirname "$interpreter")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    ldd "$stage/bin/leech.bin" > "$stage/.ldd"
+cat "$stage/.ldd"
+awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' "$stage/.ldd" \
+    > "$stage/.libs"
 while IFS= read -r lib; do
+    case "$lib" in
+        /nix/store/*) ;;
+        *)
+            echo "package-linux.sh: system library leaked into bundle: $lib" >&2
+            exit 1
+            ;;
+    esac
     base=$(basename "$lib")
     [ -e "$stage/lib/$base" ] && continue
     cp -L "$lib" "$stage/lib/$base"
     chmod u+w "$stage/lib/$base"
-    echo "bundled: $base"
-done
+    echo "bundled: $base <- $lib"
+done < "$stage/.libs"
+rm -f "$stage/.ldd" "$stage/.libs"
 [ -e "$stage/lib/$loader" ] || {
     echo "package-linux.sh: loader $loader was not bundled" >&2
     exit 1
