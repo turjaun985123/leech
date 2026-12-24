@@ -1,0 +1,48 @@
+#!/bin/sh
+# Smoke-test a packaged Linux tarball in a clean environment (no Nix store,
+# no Leech build dependencies). Run inside a stock container image:
+#   docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" \
+#       ubuntu:24.04 sh /scripts/smoke-linux.sh /dist/leech-*.tar.gz
+set -eu
+
+tarball=${1:?usage: smoke-linux.sh TARBALL}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -xzf "$tarball" -C "$work"
+app=$(echo "$work"/leech-*-linux-*)
+[ -x "$app/leech" ] || { echo "smoke: launcher missing in $app" >&2; exit 1; }
+
+# Every bundled library must resolve through the bundled loader alone.
+loader=$(echo "$app"/lib/ld-*.so*)
+"$loader" --list "$app/bin/leech.bin" > "$work/ldd.txt"
+cat "$work/ldd.txt"
+if grep -q 'not found' "$work/ldd.txt"; then
+    echo "smoke: unresolved libraries" >&2
+    exit 1
+fi
+if grep -q '/nix/store' "$work/ldd.txt"; then
+    echo "smoke: still resolving libraries from /nix/store" >&2
+    exit 1
+fi
+
+# A sample tree with a cleanup candidate, scanned without a window.
+sample="$work/sample"
+mkdir -p "$sample/node_modules/pkg" "$sample/project/target"
+head -c 2000000 /dev/zero > "$sample/node_modules/pkg/bundle.js"
+printf '{"name":"sample"}' > "$sample/package.json"
+printf '[package]' > "$sample/project/Cargo.toml"
+head -c 65536 /dev/zero > "$sample/project/target/build"
+
+"$app/leech" "$sample" --time > "$work/scan.txt"
+cat "$work/scan.txt"
+grep -Eq '^[0-9]+ files,' "$work/scan.txt"
+grep -q 'node_modules' "$work/scan.txt"
+
+# A missing root is an error, not an empty scan.
+if "$app/leech" "$work/does-not-exist" --time > "$work/bad.txt" 2>&1; then
+    echo "smoke: missing root unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -q 'does not exist' "$work/bad.txt"
+
+echo "smoke: OK ($app)"

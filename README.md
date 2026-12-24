@@ -15,6 +15,25 @@ Pass a folder to limit the scan. Use `leech /` for **This Mac**. macOS can restr
 
 The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a prebuilt command with an ad hoc signature. The binary has no Apple notarization.
 
+## Linux binary
+
+This fork publishes portable Linux tarballs on its [Releases](https://github.com/turjaun985123/leech/releases) page, for x86_64 and arm64. They need no Nix and no specific glibc version; the loader and libraries are bundled.
+
+```sh
+tar -xzf leech-0.1.2-linux-x86_64.tar.gz   # or -arm64
+cd leech-0.1.2-linux-x86_64
+./leech "$HOME"
+```
+
+Or install for your user, with a desktop entry and icon:
+
+```sh
+./install.sh            # into ~/.local, or ./install.sh PREFIX
+leech "$HOME"
+```
+
+The graphical view needs a Vulkan driver and a Wayland or X11 session; `leech "$HOME" --time` prints a scan summary with no window. x86_64 builds need an x86-64-v3 processor. Keep `git`, `xdg-utils` and `gio` (glib) on PATH for worktree checks, Open/Reveal and Trash actions. **Review each path before you confirm cleanup.**
+
 ## Linux with Nix
 
 From this checkout, run the graphical explorer or print a scan summary:

@@ -1,0 +1,167 @@
+name: Linux release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, linux-release]
+    tags: ['v*-linux.*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        run: |
+          set -eu
+          curl -fsSL https://nixos.org/nix/install -o "$RUNNER_TEMP/nix-install"
+          sh "$RUNNER_TEMP/nix-install" --no-daemon
+          echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+
+      - name: Build Leech with Nix (includes blood test)
+        env:
+          NIX_CONFIG: experimental-features = nix-command flakes
+        run: nix build .#default --print-build-logs
+
+      - name: Package portable tarball
+        env:
+          NIX_CONFIG: experimental-features = nix-command flakes
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf
+          base=$(sed -n 's/.*CFBundleShortVersionString<\/key><string>\([0-9.]*\)<.*/\1/p' scripts/package-macos.sh)
+          test -n "$base"
+          case "$GITHUB_REF" in
+            refs/tags/*) version="$base" ;;
+            *) version="$base-dev.$(echo "$GITHUB_SHA" | cut -c1-7)" ;;
+          esac
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ./scripts/package-linux.sh "$version" "${{ matrix.arch }}" result
+          tar -tzf "dist/leech-$version-linux-${{ matrix.arch }}.tar.gz" | head -n 50
+
+      - name: Smoke-test tarball in a clean Ubuntu container
+        run: |
+          set -eu
+          docker run --rm \
+            -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" \
+            ubuntu:24.04 \
+            sh "/scripts/smoke-linux.sh" "/dist/leech-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+
+      - name: Render an offscreen frame (software Vulkan)
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              mesa-vulkan-drivers xvfb fonts-dejavu-core >/dev/null
+            work=$(mktemp -d)
+            tar -xzf /dist/leech-'"$VERSION"'-linux-${{ matrix.arch }}.tar.gz -C "$work"
+            app=$(echo "$work"/leech-*-linux-*)
+            mkdir -p "$work/sample/node_modules"
+            head -c 2000000 /dev/zero > "$work/sample/node_modules/bundle.js"
+            printf "{}" > "$work/sample/package.json"
+            xvfb-run -a "$app/leech" "$work/sample" --render 2 2.03 10 120 \
+              > "$work/frame.bgra"
+            size=$(stat -c %s "$work/frame.bgra")
+            echo "frame bytes: $size"
+            test "$size" -ge $((1440 * 900 * 4))
+          '
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: leech-linux-${{ matrix.arch }}
+          path: |
+            dist/leech-*-linux-${{ matrix.arch }}.tar.gz
+            dist/leech-*-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: leech-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(echo "$GITHUB_REF_NAME" | sed -e 's/^v//' -e 's/-linux\..*//')
+          ls -lh dist
+          (cd dist && sha256sum leech-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          cat > notes.md <<EOF
+          Portable Linux builds of Leech $version, packaged by this fork.
+          Upstream ships macOS and Windows binaries and offers Linux only
+          through Nix; these tarballs need no Nix.
+
+          ## Install
+
+          \`\`\`sh
+          tar -xzf leech-$version-linux-x86_64.tar.gz   # or -arm64
+          cd leech-$version-linux-x86_64
+          ./leech "\$HOME"
+          \`\`\`
+
+          Or install for your user (launcher, desktop entry and icon):
+
+          \`\`\`sh
+          ./install.sh            # into ~/.local, or ./install.sh PREFIX
+          leech "\$HOME"
+          \`\`\`
+
+          ## Requirements
+
+          - A Vulkan driver and a Wayland or X11 session for the graphical
+            view. \`leech FOLDER --time\` prints a scan summary with no window.
+          - x86_64 builds need an x86-64-v3 processor; arm64 builds are for
+            64-bit ARM Linux.
+          - \`git\`, \`xdg-utils\` and \`gio\` (glib) on PATH for worktree
+            checks, Open/Reveal and Trash actions.
+          - No Nix and no specific glibc version: the loader and libraries
+            are bundled. Each tarball was smoke-tested in a clean
+            Ubuntu 24.04 container (scan, library resolution and an
+            offscreen Vulkan frame) before this release was published.
+
+          Linux uses flat tiles; the liquid effects and 3D view require
+          Metal on macOS. **Review each path before you confirm cleanup.**
+          A suggested folder can still contain files you need.
+          EOF
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/leech-*.tar.gz dist/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --title "Leech $version for Linux" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/leech-*.tar.gz dist/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Leech $version for Linux" --notes-file notes.md
+          fi
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json url,assets --jq '{url, assets: [.assets[] | {name, size}]}'
