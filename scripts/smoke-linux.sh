@@ -52,7 +52,10 @@ if grep -q 'not found' "$work/ldd.txt"; then
     echo "smoke: unresolved libraries" >&2
     exit 1
 fi
-if grep -q '/nix/store' "$work/ldd.txt"; then
+# The interpreter line is labelled with its original /nix/store path but
+# resolves to the bundled loader; only a library resolved from the store
+# (right-hand side of =>) is a leak.
+if grep -q '=> /nix/store' "$work/ldd.txt"; then
     echo "smoke: still resolving libraries from /nix/store" >&2
     exit 1
 fi
