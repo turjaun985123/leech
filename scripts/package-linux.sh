@@ -97,6 +97,11 @@ for lib in "$stage"/lib/*.so*; do
     patchelf --force-rpath --set-rpath '$ORIGIN' "$lib" 2>/dev/null || true
 done
 
+# wgpu dlopens libvulkan.so (unversioned); ldd only resolves the soname.
+if [ -e "$stage/lib/libvulkan.so.1" ] && [ ! -e "$stage/lib/libvulkan.so" ]; then
+    ln -s libvulkan.so.1 "$stage/lib/libvulkan.so"
+fi
+
 # libxkbcommon looks for keyboard data under its build prefix; ship the
 # data from the Nix closure. The onefile stub points XKB_CONFIG_ROOT at it.
 if command -v nix-store >/dev/null 2>&1; then

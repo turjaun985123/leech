@@ -81,7 +81,7 @@ jobs:
             ls /usr/share/vulkan/icd.d/ || true
             vulkaninfo --summary 2>&1 | grep -E "deviceName|driverName|apiVersion" || true
             rc=0
-            xvfb-run -a "$work/leech" "$work/sample" --render 2 2.03 10 120 \
+            VK_LOADER_DEBUG=error,warn xvfb-run -a "$work/leech" "$work/sample" --render 2 2.03 10 120 \
               > "$work/frame.bgra" 2> "$work/render.log" || rc=$?
             echo "render exit: $rc"
             cat "$work/render.log"
