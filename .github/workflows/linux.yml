@@ -87,7 +87,7 @@ jobs:
             cat "$work/render.log"
             size=$(stat -c %s "$work/frame.bgra")
             echo "frame bytes: $size"
-            if [ "$size" -lt 4096 ]; then head -c 4096 "$work/frame.bgra"; echo; fi
+            if [ "$rc" -ne 0 ]; then head -c 8192 "$work/frame.bgra"; echo; fi
             test "$rc" -eq 0
             test "$size" -ge $((1440 * 900 * 4))
           '
