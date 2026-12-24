@@ -17,20 +17,22 @@ The [Homebrew formula](https://github.com/cyriltovena/homebrew-tap) installs a p
 
 ## Linux binary
 
-This fork publishes portable Linux tarballs on its [Releases](https://github.com/turjaun985123/leech/releases) page, for x86_64 and arm64. They need no Nix and no specific glibc version; the loader and libraries are bundled.
+This fork publishes a single executable Linux binary on its [Releases](https://github.com/turjaun985123/leech/releases) page, for x86_64 and arm64. It needs no Nix and no specific glibc version; the loader and libraries are bundled inside the one file.
 
 ```sh
-tar -xzf leech-0.1.2-linux-x86_64.tar.gz   # or -arm64
-cd leech-0.1.2-linux-x86_64
-./leech "$HOME"
+chmod +x leech-0.1.2-linux-x86_64   # or -arm64
+./leech-0.1.2-linux-x86_64 "$HOME"
 ```
 
-Or install for your user, with a desktop entry and icon:
+To keep it on your PATH:
 
 ```sh
-./install.sh            # into ~/.local, or ./install.sh PREFIX
+mkdir -p ~/.local/bin
+install -m 755 leech-0.1.2-linux-x86_64 ~/.local/bin/leech
 leech "$HOME"
 ```
+
+On first run the binary unpacks its bundled libraries into `~/.cache/leech` (override with `LEECH_CACHE_DIR`); later runs start directly.
 
 The graphical view needs a Vulkan driver and a Wayland or X11 session; `leech "$HOME" --time` prints a scan summary with no window. x86_64 builds need an x86-64-v3 processor. Keep `git`, `xdg-utils` and `gio` (glib) on PATH for worktree checks, Open/Reveal and Trash actions. **Review each path before you confirm cleanup.**
 

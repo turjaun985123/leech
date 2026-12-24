@@ -37,13 +37,13 @@ jobs:
           NIX_CONFIG: experimental-features = nix-command flakes
         run: nix build .#default --print-build-logs
 
-      - name: Package portable tarball
+      - name: Package single executable binary
         env:
           NIX_CONFIG: experimental-features = nix-command flakes
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf
+          sudo apt-get install -y -qq patchelf zlib1g-dev
           base=$(sed -n 's/.*CFBundleShortVersionString<\/key><string>\([0-9.]*\)<.*/\1/p' scripts/package-macos.sh)
           test -n "$base"
           case "$GITHUB_REF" in
@@ -52,15 +52,15 @@ jobs:
           esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
           ./scripts/package-linux.sh "$version" "${{ matrix.arch }}" result
-          tar -tzf "dist/leech-$version-linux-${{ matrix.arch }}.tar.gz" | head -n 50
+          file "dist/leech-$version-linux-${{ matrix.arch }}"
 
-      - name: Smoke-test tarball in a clean Ubuntu container
+      - name: Smoke-test binary in a clean Ubuntu container
         run: |
           set -eu
           docker run --rm \
             -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" \
             ubuntu:24.04 \
-            sh "/scripts/smoke-linux.sh" "/dist/leech-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+            sh "/scripts/smoke-linux.sh" "/dist/leech-$VERSION-linux-${{ matrix.arch }}"
 
       - name: Render an offscreen frame (software Vulkan)
         run: |
@@ -70,12 +70,12 @@ jobs:
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
               mesa-vulkan-drivers xvfb fonts-dejavu-core >/dev/null
             work=$(mktemp -d)
-            tar -xzf /dist/leech-'"$VERSION"'-linux-${{ matrix.arch }}.tar.gz -C "$work"
-            app=$(echo "$work"/leech-*-linux-*)
+            cp /dist/leech-'"$VERSION"'-linux-${{ matrix.arch }} "$work/leech"
+            chmod 755 "$work/leech"
             mkdir -p "$work/sample/node_modules"
             head -c 2000000 /dev/zero > "$work/sample/node_modules/bundle.js"
             printf "{}" > "$work/sample/package.json"
-            xvfb-run -a "$app/leech" "$work/sample" --render 2 2.03 10 120 \
+            xvfb-run -a "$work/leech" "$work/sample" --render 2 2.03 10 120 \
               > "$work/frame.bgra"
             size=$(stat -c %s "$work/frame.bgra")
             echo "frame bytes: $size"
@@ -87,8 +87,8 @@ jobs:
         with:
           name: leech-linux-${{ matrix.arch }}
           path: |
-            dist/leech-*-linux-${{ matrix.arch }}.tar.gz
-            dist/leech-*-linux-${{ matrix.arch }}.tar.gz.sha256
+            dist/leech-*-linux-${{ matrix.arch }}
+            dist/leech-*-linux-${{ matrix.arch }}.sha256
           if-no-files-found: error
 
   release:
@@ -113,26 +113,32 @@ jobs:
           set -eu
           version=$(echo "$GITHUB_REF_NAME" | sed -e 's/^v//' -e 's/-linux\..*//')
           ls -lh dist
-          (cd dist && sha256sum leech-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          (cd dist && sha256sum leech-*-linux-x86_64 leech-*-linux-arm64 > SHA256SUMS && cat SHA256SUMS)
           cat > notes.md <<EOF
-          Portable Linux builds of Leech $version, packaged by this fork.
-          Upstream ships macOS and Windows binaries and offers Linux only
-          through Nix; these tarballs need no Nix.
+          Single-file Linux executables of Leech $version, packaged by
+          this fork. Upstream ships macOS and Windows binaries and offers
+          Linux only through Nix; these binaries need no Nix.
 
           ## Install
 
+          Download one file, make it executable, run it:
+
           \`\`\`sh
-          tar -xzf leech-$version-linux-x86_64.tar.gz   # or -arm64
-          cd leech-$version-linux-x86_64
-          ./leech "\$HOME"
+          chmod +x leech-$version-linux-x86_64   # or -arm64
+          ./leech-$version-linux-x86_64 "\$HOME"
           \`\`\`
 
-          Or install for your user (launcher, desktop entry and icon):
+          To keep it on your PATH:
 
           \`\`\`sh
-          ./install.sh            # into ~/.local, or ./install.sh PREFIX
+          mkdir -p ~/.local/bin
+          install -m 755 leech-$version-linux-x86_64 ~/.local/bin/leech
           leech "\$HOME"
           \`\`\`
+
+          On first run the binary unpacks its bundled libraries into
+          \`~/.cache/leech\` (override with \`LEECH_CACHE_DIR\`); later runs
+          start directly.
 
           ## Requirements
 
@@ -143,21 +149,22 @@ jobs:
           - \`git\`, \`xdg-utils\` and \`gio\` (glib) on PATH for worktree
             checks, Open/Reveal and Trash actions.
           - No Nix and no specific glibc version: the loader and libraries
-            are bundled. Each tarball was smoke-tested in a clean
-            Ubuntu 24.04 container (scan, library resolution and an
-            offscreen Vulkan frame) before this release was published.
+            are bundled inside the single executable. Each binary was
+            smoke-tested in a clean Ubuntu 24.04 container (scan, library
+            resolution and an offscreen Vulkan frame) before this release
+            was published.
 
           Linux uses flat tiles; the liquid effects and 3D view require
           Metal on macOS. **Review each path before you confirm cleanup.**
           A suggested folder can still contain files you need.
           EOF
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/leech-*.tar.gz dist/SHA256SUMS \
+            gh release upload "$GITHUB_REF_NAME" dist/leech-*-linux-x86_64 dist/leech-*-linux-arm64 dist/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --title "Leech $version for Linux" --notes-file notes.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/leech-*.tar.gz dist/SHA256SUMS \
+            gh release create "$GITHUB_REF_NAME" dist/leech-*-linux-x86_64 dist/leech-*-linux-arm64 dist/SHA256SUMS \
               --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "Leech $version for Linux" --notes-file notes.md
           fi

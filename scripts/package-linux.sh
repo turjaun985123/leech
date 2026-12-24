@@ -1,27 +1,36 @@
 #!/bin/sh
-# Package the Nix build of Leech as a portable Linux tarball.
+# Package the Nix build of Leech as a single executable Linux binary.
 #
 # Usage: scripts/package-linux.sh VERSION ARCH [NIX_RESULT]
 #   VERSION     e.g. 0.1.2
-#   ARCH        x86_64 or arm64 (used in the tarball name)
+#   ARCH        x86_64 or arm64 (used in the file name)
 #   NIX_RESULT  output of `nix build .#default`, default ./result
 #
 # The Nix binary links libraries from /nix/store, which does not exist on a
 # normal Linux install. This script bundles the binary, its dynamic loader
 # and every library ldd resolves, rewrites the rpaths to $ORIGIN-relative
-# paths, and adds a small launcher that runs the bundled loader. The result
-# needs no Nix and no particular glibc version; it still needs a Vulkan
-# driver and a Wayland or X11 session for the graphical view.
+# paths, and embeds the bundle as a payload in the statically linked
+# onefile stub (scripts/onefile.c). The result is one file:
+#   dist/leech-VERSION-linux-ARCH
+# Download it, chmod +x, run it. No Nix, no FUSE, no particular glibc
+# version; it still needs a Vulkan driver and a Wayland or X11 session
+# for the graphical view.
 set -eu
 
 version=${1:?usage: package-linux.sh VERSION ARCH [NIX_RESULT]}
 arch=${2:?usage: package-linux.sh VERSION ARCH [NIX_RESULT]}
 result=${3:-result}
 name="leech-$version-linux-$arch"
-stage="dist/$name"
+stage="dist/.stage-$name"
+payload="dist/.payload-$name.tar.gz"
+out="dist/$name"
 
 command -v patchelf >/dev/null 2>&1 || {
     echo "package-linux.sh: patchelf is required" >&2
+    exit 1
+}
+command -v "${CC:-cc}" >/dev/null 2>&1 || {
+    echo "package-linux.sh: a C compiler is required" >&2
     exit 1
 }
 [ -d "$result/bin" ] || {
@@ -36,9 +45,9 @@ else
     real="$result/bin/leech"
 fi
 
-rm -rf "$stage"
-mkdir -p "$stage/bin" "$stage/lib" "$stage/share/applications" \
-    "$stage/share/fontconfig" "$stage/share/leech"
+rm -rf "$stage" "$payload" "$out"
+mkdir -p "$stage/bin" "$stage/lib" "$stage/share/fontconfig" \
+    "$stage/share/leech"
 cp "$real" "$stage/bin/leech.bin"
 chmod 755 "$stage/bin/leech.bin"
 
@@ -72,35 +81,23 @@ for lib in "$stage"/lib/*.so*; do
 done
 
 # libxkbcommon looks for keyboard data under its build prefix; ship the
-# data from the Nix closure and point XKB_CONFIG_ROOT at it in the launcher.
+# data from the Nix closure. The onefile stub points XKB_CONFIG_ROOT at it.
 if command -v nix-store >/dev/null 2>&1; then
     xkb_pkg=$(nix-store -q --requisites "$result" 2>/dev/null |
         grep -E -- '-xkeyboard-config-[0-9]' | head -n 1 || true)
     if [ -n "$xkb_pkg" ] && [ -d "$xkb_pkg/share/X11/xkb" ]; then
         mkdir -p "$stage/share/X11"
-        cp -R "$xkb_pkg/share/X11/xkb" "$stage/share/X11/xkb"
+        cp -RL "$xkb_pkg/share/X11/xkb" "$stage/share/X11/xkb"
         chmod -R u+w "$stage/share/X11/xkb"
         echo "bundled: xkeyboard-config data"
     fi
 fi
 
 cp packaging/Leech.svg "$stage/share/leech/Leech.svg"
-cp LICENSE README.md "$stage/"
-
-cat > "$stage/share/applications/leech.desktop" <<'DESKTOP'
-[Desktop Entry]
-Type=Application
-Name=Leech
-Comment=Find large files, review worktrees and clear build caches
-Exec=leech %f
-Icon=leech
-Terminal=false
-Categories=Utility;FileTools;
-Keywords=disk;cleanup;cache;storage;
-DESKTOP
+cp LICENSE README.md "$stage/share/leech/"
 
 # The bundled fontconfig would look for its config in /nix/store. Point it
-# at the system font directories instead.
+# at the system font directories instead (the stub sets FONTCONFIG_FILE).
 cat > "$stage/share/fontconfig/fonts.conf" <<'FONTS'
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -128,76 +125,30 @@ cat > "$stage/share/fontconfig/fonts.conf" <<'FONTS'
 </fontconfig>
 FONTS
 
-cat > "$stage/leech" <<LAUNCHER
-#!/bin/sh
-# Leech launcher: runs the bundled binary with its bundled loader and
-# libraries, so no Nix store or specific glibc version is required.
-self=\$(readlink -f -- "\$0")
-dir=\$(dirname -- "\$self")
+# Payload: the bundle as a gzipped ustar archive (the stub parses ustar).
+tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner \
+    -czf "$payload" -C "$stage" .
+payload_id=$(sha256sum "$payload" | cut -c1-16)
+echo "payload: $(wc -c < "$payload") bytes, id $payload_id"
 
-if [ -z "\${XKB_CONFIG_ROOT:-}" ] && [ -d "\$dir/share/X11/xkb" ]; then
-    XKB_CONFIG_ROOT="\$dir/share/X11/xkb"
-    export XKB_CONFIG_ROOT
-fi
-if [ -z "\${FONTCONFIG_FILE:-}" ]; then
-    FONTCONFIG_FILE="\$dir/share/fontconfig/fonts.conf"
-    export FONTCONFIG_FILE
-fi
-if [ -z "\${LOCALE_ARCHIVE:-}" ] && [ -e /usr/lib/locale/locale-archive ]; then
-    LOCALE_ARCHIVE=/usr/lib/locale/locale-archive
-    export LOCALE_ARCHIVE
-fi
-# The bundled Vulkan loader may not search the usual system ICD folders.
-if [ -z "\${VK_DRIVER_FILES:-}" ] && [ -z "\${VK_ICD_FILENAMES:-}" ]; then
-    icds=""
-    for f in /etc/vulkan/icd.d/*.json /usr/share/vulkan/icd.d/*.json \\
-             /usr/local/share/vulkan/icd.d/*.json \\
-             "\$HOME"/.local/share/vulkan/icd.d/*.json; do
-        [ -e "\$f" ] || continue
-        icds="\${icds:+\$icds:}\$f"
-    done
-    if [ -n "\$icds" ]; then
-        VK_DRIVER_FILES=\$icds
-        export VK_DRIVER_FILES
-    fi
-fi
+# Single executable: static stub + payload + 32-byte footer.
+"${CC:-cc}" -O2 -Os -static -s \
+    -DLEECH_VERSION="\"$version\"" \
+    -DLEECH_ARCH="\"$arch\"" \
+    -DLEECH_PAYLOAD_ID="\"$payload_id\"" \
+    -DLEECH_LOADER="\"$loader\"" \
+    -o "$out" scripts/onefile.c -lz
+stub_size=$(wc -c < "$out")
+cat "$payload" >> "$out"
+python3 - "$out" "$stub_size" "$(wc -c < "$payload")" <<'PY'
+import struct, sys
+path, offset, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, "ab") as f:
+    f.write(b"LEECH-ONEFILE-1\0" + struct.pack("<QQ", offset, size))
+PY
+chmod 755 "$out"
+rm -rf "$stage" "$payload"
 
-exec "\$dir/lib/$loader" "\$dir/bin/leech.bin" "\$@"
-LAUNCHER
-chmod 755 "$stage/leech"
-
-cat > "$stage/install.sh" <<'INSTALL'
-#!/bin/sh
-# Install Leech for the current user (or into PREFIX given as $1).
-set -eu
-prefix=${1:-"$HOME/.local"}
-src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-
-mkdir -p "$prefix/lib/leech" "$prefix/bin" \
-    "$prefix/share/applications" \
-    "$prefix/share/icons/hicolor/scalable/apps"
-cp -R "$src/bin" "$src/lib" "$src/share" "$prefix/lib/leech/"
-cp "$src/leech" "$prefix/lib/leech/leech"
-chmod 755 "$prefix/lib/leech/leech"
-ln -sf "$prefix/lib/leech/leech" "$prefix/bin/leech"
-cp "$src/share/leech/Leech.svg" \
-    "$prefix/share/icons/hicolor/scalable/apps/leech.svg"
-sed -e "s|^Exec=.*|Exec=$prefix/bin/leech %f|" \
-    -e "s|^Icon=.*|Icon=$prefix/share/icons/hicolor/scalable/apps/leech.svg|" \
-    "$src/share/applications/leech.desktop" \
-    > "$prefix/share/applications/leech.desktop"
-
-echo "Installed Leech to $prefix/lib/leech"
-echo "Run it with: leech \"\$HOME\""
-case ":$PATH:" in
-    *":$prefix/bin:"*) ;;
-    *) echo "Note: $prefix/bin is not on your PATH yet." ;;
-esac
-INSTALL
-chmod 755 "$stage/install.sh"
-
-tar -czf "dist/$name.tar.gz" -C dist "$name"
-(cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
-rm -rf "$stage"
-ls -lh "dist/$name.tar.gz"
-cat "dist/$name.tar.gz.sha256"
+(cd dist && sha256sum "$name" > "$name.sha256")
+ls -lh "$out"
+cat "dist/$name.sha256"
