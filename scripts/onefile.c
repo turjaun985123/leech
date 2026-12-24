@@ -199,6 +199,8 @@ static void extract_payload(int fd, uint64_t offset, uint64_t size,
 
         char full[4096];
         snprintf(full, sizeof(full), "%s/%s", dest, rel);
+        /* Bytes of tar data still to consume after handling this entry. */
+        uint64_t skip = (fsize + 511) / 512 * 512;
 
         if (type == '5') { /* directory */
             if (mkdir_p(full) != 0) die(full);
@@ -245,15 +247,14 @@ static void extract_payload(int fd, uint64_t offset, uint64_t size,
             }
             fchmod(out, mode ? mode : 0644);
             close(out);
-            fsize = 0; /* data consumed */
+            skip = (512 - (fsize % 512)) % 512; /* only padding remains */
         }
         /* Consume any remaining data blocks (padding to 512). */
-        uint64_t padded = (fsize + 511) / 512 * 512;
         unsigned char sink[8192];
-        while (padded > 0) {
-            size_t want = padded < sizeof(sink) ? (size_t)padded : sizeof(sink);
+        while (skip > 0) {
+            size_t want = skip < sizeof(sink) ? (size_t)skip : sizeof(sink);
             if (reader_read(&r, sink, want) == 0) break;
-            padded -= want;
+            skip -= want;
         }
     }
     inflateEnd(&r.zs);

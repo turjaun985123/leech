@@ -28,7 +28,11 @@ printf '{"name":"sample"}' > "$sample/package.json"
 printf '[package]' > "$sample/project/Cargo.toml"
 head -c 65536 /dev/zero > "$sample/project/target/build"
 
-"$work/leech" "$sample" --time > "$work/scan.txt"
+if ! "$work/leech" "$sample" --time > "$work/scan.txt"; then
+    echo "smoke: first run failed; extracted tree:" >&2
+    find "$XDG_CACHE_HOME" | head -n 50 >&2
+    exit 1
+fi
 cat "$work/scan.txt"
 grep -Eq '^[0-9]+ files,' "$work/scan.txt"
 grep -q 'node_modules' "$work/scan.txt"
