@@ -79,7 +79,7 @@ jobs:
             head -c 2000000 /dev/zero > "$work/sample/node_modules/bundle.js"
             printf "{}" > "$work/sample/package.json"
             ls /usr/share/vulkan/icd.d/ || true
-            vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverName|apiVersion' || true
+            vulkaninfo --summary 2>&1 | grep -E "deviceName|driverName|apiVersion" || true
             rc=0
             xvfb-run -a "$work/leech" "$work/sample" --render 2 2.03 10 120 \
               > "$work/frame.bgra" 2> "$work/render.log" || rc=$?
