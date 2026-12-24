@@ -68,17 +68,26 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -euc '
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-              mesa-vulkan-drivers xvfb fonts-dejavu-core >/dev/null
+              mesa-vulkan-drivers vulkan-tools xvfb fonts-dejavu-core >/dev/null
             work=$(mktemp -d)
             cp /dist/leech-'"$VERSION"'-linux-${{ matrix.arch }} "$work/leech"
             chmod 755 "$work/leech"
-            mkdir -p "$work/sample/node_modules"
+            export HOME="$work/home" XDG_CACHE_HOME="$work/cache"
+            export XDG_RUNTIME_DIR="$work/runtime"
+            mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$work/sample/node_modules"
+            chmod 700 "$XDG_RUNTIME_DIR"
             head -c 2000000 /dev/zero > "$work/sample/node_modules/bundle.js"
             printf "{}" > "$work/sample/package.json"
+            ls /usr/share/vulkan/icd.d/ || true
+            vulkaninfo --summary 2>&1 | head -n 30 || true
+            rc=0
             xvfb-run -a "$work/leech" "$work/sample" --render 2 2.03 10 120 \
-              > "$work/frame.bgra"
+              > "$work/frame.bgra" 2> "$work/render.log" || rc=$?
+            echo "render exit: $rc"
+            cat "$work/render.log"
             size=$(stat -c %s "$work/frame.bgra")
             echo "frame bytes: $size"
+            test "$rc" -eq 0
             test "$size" -ge $((1440 * 900 * 4))
           '
 
